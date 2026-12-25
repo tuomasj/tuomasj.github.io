@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Toimitsijavuorot</title>
+<style>
+  :root { --ink:#14202b; --muted:#52616e; --line:#cfd9e1; --ice:#eef4f8; --mark:#ffd84d; --blue:#0b5394; --red:#a61c2b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--ice); color:var(--ink); font:16px/1.45 system-ui,sans-serif; }
+  main { max-width:760px; margin:auto; padding:24px 16px 64px; }
+  h1 { font-size:1.6rem; margin:0 0 16px; }
+  label { display:block; font-weight:600; margin-bottom:6px; }
+  input { width:100%; font:inherit; font-size:1.1rem; padding:12px 14px; border:2px solid var(--ink); border-radius:8px; background:#fff; color:inherit; }
+  input:focus-visible, button:focus-visible { outline:3px solid var(--mark); outline-offset:2px; }
+  #status { color:var(--muted); margin:10px 0 0; }
+  .game { display:grid; grid-template-columns:12rem 1fr; gap:4px 16px; background:#fff; border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:8px; }
+  .time { font-size:1.25rem; font-weight:700; font-variant-numeric:tabular-nums; }
+  .rink { font-size:1rem; font-weight:700; color:var(--muted); }
+  .rink.east { color:var(--blue); }
+  .rink.west { color:var(--red); }
+  .teams { font-weight:600; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:8px 0 0; font-size:.95rem; }
+  dt { color:var(--muted); }
+  dd { margin:0; }
+  mark { background:var(--mark); color:inherit; font-weight:700; padding:0 4px; border-radius:3px; }
+  button { font:inherit; font-weight:600; padding:12px 20px; border:2px solid var(--ink); border-radius:8px; background:var(--ink); color:#fff; cursor:pointer; }
+  button:disabled { background:#dbe3e9; border-color:#b4c0ca; color:var(--muted); cursor:not-allowed; }
+  .row { display:flex; gap:8px; }
+  .row input { flex:1; min-width:0; }
+  .date { font-weight:600; }
+  .date::first-letter { text-transform:uppercase; }
+  .rel { color:var(--muted); font-size:.95rem; margin-bottom:4px; }
+  .rel.now { color:#17663a; font-weight:700; }
+  @media (max-width:480px) { .game { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Toimitsijavuorot</h1>
+  <form id="form">
+    <label for="q">Hae nimellä tai joukkueella</label>
+    <div class="row">
+      <input id="q" type="search" list="names" placeholder="Esim. sukunimi" autocomplete="off">
+      <button id="go" type="submit" disabled>Hae</button>
+    </div>
+  </form>
+  <datalist id="names"></datalist>
+  <p id="status" role="status"></p>
+  <div id="results"></div>
+</main>
+
+<script>
+// ---- Settings ----
+const SHEET_ID = "1LyPCEFnfYPjjsvLXyNjbDPhfPyBCRBhltAb0ee_T3r0";
+const GID = "1210846939"; // the "Tulospalvelu / otteluohjelma" tab
+
+const $ = id => document.getElementById(id);
+const MIN_CHARS = 2;
+const input = $("q"), go = $("go"), statusEl = $("status"), results = $("results");
+let shifts = [], searched = "";
+
+// ---- Loading: Google returns the tab as a script that calls onSheet() ----
+function load() {
+  statusEl.textContent = "Ladataan aikataulua…";
+  results.replaceChildren();
+  shifts = [];
+  updateButton();
+  const s = document.createElement("script");
+  s.onload = s.onerror = () => { s.remove(); if (!shifts.length) fail(); };
+  s.src = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq` +
+          `?tqx=responseHandler:onSheet&headers=0&gid=${GID}`;
+  document.head.append(s);
+}
+
+function onSheet(res) {
+  if (res.status === "error" || !res.table) return;
+  parseGames(res.table.rows.map(r => (r.c || []).map(c => String(c?.f ?? c?.v ?? "").trim())));
+  if (!shifts.length) return;
+  fillNames();
+  updateButton();
+  render();
+}
+
+function fail() {
+  statusEl.textContent = "Aikataulun lataus ei onnistunut. Tarkista verkkoyhteys ja taulukon jako.";
+  const b = el("button", "", "Yritä uudelleen");
+  b.onclick = load;
+  results.replaceChildren(b);
+}
+
+// ---- Reading the tab ----
+const TIME = /^\d{1,2}[:.]\d{2}$/;
+
+// "LAUANTAI 2.1.2027" -> { y, m, d }
+function dateOf(text) {
+  const m = text.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+  return m && { d: +m[1], m: +m[2], y: +m[3] };
+}
+
+// Two rinks side by side, repeated per day. Each block starts at an "Ottelu nro" header.
+function parseGames(rows) {
+  let blocks = [];
+  rows.forEach((row, i) => {
+    const starts = row.flatMap((c, x) => c === "Ottelu nro" ? [x] : []);
+    if (starts.length) {
+      blocks = starts.map(x => ({
+        x, rink: rows[i - 1]?.[x] || "",
+        day: rows.slice(0, i).map(r => dateOf(r[x] || "")).filter(Boolean).pop(),
+        roles: row.slice(x + 5, x + 10),
+      }));
+      return;
+    }
+    for (const b of blocks) {
+      const c = row.slice(b.x, b.x + 10);
+      if (!b.day || !/^\d+\.?$/.test(c[0] || "") || !TIME.test(c[1] || "") || !TIME.test(c[2] || "")) continue;
+      shifts.push({
+        day: b.day, area: b.rink, start: c[1], end: c[2],
+        from: stamp(b.day, c[1]), to: stamp(b.day, c[2]),
+        title: `${c[0]} ${c[3] === c[4] ? c[3] : `${c[3]} – ${c[4]}`}`, teams: [c[3], c[4]],
+        people: b.roles.map((role, k) => ({ role, name: c[5 + k] || "" })),
+      });
+    }
+  });
+}
+
+// ---- Search ----
+const words = s => s.toLocaleLowerCase("fi").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+// Every search word must begin a different word of the text, so "S. Salo" does not find "J. Salo".
+function matches(text, term) {
+  const left = words(text);
+  return term.length > 0 && term.every(t => {
+    const i = left.findIndex(w => w.startsWith(t));
+    if (i >= 0) left.splice(i, 1);
+    return i >= 0;
+  });
+}
+
+function fillNames() {
+  const set = new Set(shifts.flatMap(s => s.people.map(p => p.name)).filter(Boolean));
+  $("names").replaceChildren(...[...set].sort((a, b) => a.localeCompare(b, "fi")).map(n => new Option(n, n)));
+}
+
+// ---- Drawing ----
+// Times are compared as Finnish wall-clock time, so the result is right on any device.
+function stamp({ y, m, d }, time) {
+  const [h, min] = time.split(/[:.]/).map(Number);
+  return Date.UTC(y, m - 1, d, h, min);
+}
+function nowInFinland() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Helsinki", hourCycle: "h23", year: "numeric", month: "numeric",
+    day: "numeric", hour: "numeric", minute: "numeric",
+  }).formatToParts(new Date()).map(x => [x.type, +x.value]));
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+}
+function relative(from, to) {
+  const now = nowInFinland();
+  if (now >= to) return "päättynyt";
+  if (now >= from) return "käynnissä nyt";
+  const total = Math.round((from - now) / 60000);
+  const d = Math.floor(total / 1440), h = Math.floor(total % 1440 / 60), min = total % 60;
+  return [d && `${d}pv`, h && `${h}h`, min && `${min}min`].filter(Boolean).join(" ") + " päästä";
+}
+function updateRelative() {
+  for (const e of document.querySelectorAll(".rel")) {
+    e.textContent = relative(+e.dataset.from, +e.dataset.to);
+    e.classList.toggle("now", e.textContent === "käynnissä nyt");
+  }
+}
+const weekday = t => new Intl.DateTimeFormat("fi", { weekday: "long", timeZone: "UTC" }).format(t);
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+}
+
+const longEnough = () => input.value.trim().length >= MIN_CHARS;
+function updateButton() { go.disabled = !shifts.length || !longEnough(); }
+
+function render() {
+  if (!shifts.length) return;
+  results.replaceChildren();
+  if (!searched) {
+    statusEl.textContent = `Kirjoita vähintään ${MIN_CHARS} merkkiä.`;
+    return;
+  }
+  const term = words(searched).sort((a, b) => b.length - a.length);
+  const hit = s => matches(s, term);
+  const found = shifts.filter(s => s.teams.some(hit) || s.people.some(p => hit(p.name)))
+    .sort((a, b) => a.from - b.from);
+  statusEl.textContent = !found.length ? `Ei tuloksia haulle "${searched}".`
+    : `${found.length === 1 ? "1 ottelu" : `${found.length} ottelua`} haulle "${searched}"`;
+  results.append(...found.map(s => card(s, hit)));
+  updateRelative();
+}
+
+const nameEl = (name, hit) => hit(name) ? el("mark", "", name) : document.createTextNode(name || "–");
+
+function card(s, hit) {
+  const box = el("article", "game"), left = el("div"), right = el("div");
+  const rink = /eastside/i.test(s.area) ? " east" : /westside/i.test(s.area) ? " west" : "";
+  const rel = el("div", "rel");
+  rel.dataset.from = s.from;
+  rel.dataset.to = s.to;
+  left.append(el("div", "date", `${weekday(s.from)} ${s.day.d}.${s.day.m}.${s.day.y}`),
+              el("div", "time", `${s.start}–${s.end}`), rel, el("div", "rink" + rink, s.area));
+  right.append(el("div", "teams", s.title));
+  // Name search: show only that person's own job. Team search: the whole crew.
+  const own = s.people.filter(p => hit(p.name)), dl = el("dl");
+  for (const p of own.length ? own : s.people) {
+    const dd = el("dd");
+    dd.append(nameEl(p.name, hit));
+    dl.append(el("dt", "", p.role), dd);
+  }
+  right.append(dl);
+  box.append(left, right);
+  return box;
+}
+
+input.addEventListener("input", () => {
+  updateButton();
+  if (searched && !longEnough()) { searched = ""; render(); }
+});
+$("form").addEventListener("submit", e => {
+  e.preventDefault();
+  if (go.disabled) return;
+  searched = input.value.trim();
+  render();
+});
+setInterval(updateRelative, 15000);
+load();
+</script>
+</body>
+</html>
