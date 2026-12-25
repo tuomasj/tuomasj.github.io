@@ -13,7 +13,8 @@
   label { display:block; font-weight:600; margin-bottom:6px; }
   input { width:100%; font:inherit; font-size:1.1rem; padding:12px 14px; border:2px solid var(--ink); border-radius:8px; background:#fff; color:inherit; }
   input:focus-visible, button:focus-visible { outline:3px solid var(--mark); outline-offset:2px; }
-  #status { color:var(--muted); margin:10px 0 0; }
+  #status { color:var(--muted); margin:10px 0 12px; }
+  .game > div { min-width:0; overflow-wrap:break-word; }
   .game { display:grid; grid-template-columns:12rem 1fr; gap:4px 16px; background:#fff; border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:8px; }
   .time { font-size:1.25rem; font-weight:700; font-variant-numeric:tabular-nums; }
   .rink { font-size:1rem; font-weight:700; color:var(--muted); }
@@ -23,16 +24,20 @@
   dl { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:8px 0 0; font-size:.95rem; }
   dt { color:var(--muted); }
   dd { margin:0; }
-  mark { background:var(--mark); color:inherit; font-weight:700; padding:0 4px; border-radius:3px; }
+  .hit { background:var(--mark); color:inherit; font-weight:700; padding:0 4px; border-radius:3px; }
   button { font:inherit; font-weight:600; padding:12px 20px; border:2px solid var(--ink); border-radius:8px; background:var(--ink); color:#fff; cursor:pointer; }
   button:disabled { background:#dbe3e9; border-color:#b4c0ca; color:var(--muted); cursor:not-allowed; }
   .row { display:flex; gap:8px; }
   .row input { flex:1; min-width:0; }
   .date { font-weight:600; }
   .date::first-letter { text-transform:uppercase; }
-  .rel { color:var(--muted); font-size:.95rem; margin-bottom:4px; }
+  .rel { color:var(--muted); font-size:.95rem; }
   .rel.now { color:#17663a; font-weight:700; }
-  @media (max-width:480px) { .game { grid-template-columns:1fr; } }
+  @media (max-width:480px) {
+    .game { grid-template-columns:8rem 1fr; }
+    dl { grid-template-columns:1fr; }
+    dd + dt { margin-top:6px; }
+  }
 </style>
 </head>
 <body>
@@ -50,14 +55,34 @@
   <div id="results"></div>
 </main>
 
+<template id="game-template">
+  <article class="game">
+    <div>
+      <div class="date"></div>
+      <div class="time"></div>
+      <div class="rel"></div>
+    </div>
+    <div>
+      <div class="teams"></div>
+      <div class="rink"></div>
+      <dl></dl>
+    </div>
+  </article>
+</template>
+
+<template id="role-template">
+  <dt></dt>
+  <dd><span></span></dd>
+</template>
+
 <script>
 // ---- Settings ----
 const SHEET_ID = "1LyPCEFnfYPjjsvLXyNjbDPhfPyBCRBhltAb0ee_T3r0";
 const GID = "1210846939"; // the "Tulospalvelu / otteluohjelma" tab
 
-const $ = id => document.getElementById(id);
+const $ = selector => document.querySelector(selector);
 const MIN_CHARS = 2;
-const input = $("q"), go = $("go"), statusEl = $("status"), results = $("results");
+const input = $("#q"), go = $("#go"), statusEl = $("#status"), results = $("#results");
 let shifts = [], searched = "";
 
 // ---- Loading: Google returns the tab as a script that calls onSheet() ----
@@ -84,7 +109,8 @@ function onSheet(res) {
 
 function fail() {
   statusEl.textContent = "Aikataulun lataus ei onnistunut. Tarkista verkkoyhteys ja taulukon jako.";
-  const b = el("button", "", "Yritä uudelleen");
+  const b = document.createElement("button");
+  b.textContent = "Yritä uudelleen";
   b.onclick = load;
   results.replaceChildren(b);
 }
@@ -139,7 +165,7 @@ function matches(text, term) {
 
 function fillNames() {
   const set = new Set(shifts.flatMap(s => s.people.map(p => p.name)).filter(Boolean));
-  $("names").replaceChildren(...[...set].sort((a, b) => a.localeCompare(b, "fi")).map(n => new Option(n, n)));
+  $("#names").replaceChildren(...[...set].sort((a, b) => a.localeCompare(b, "fi")).map(n => new Option(n, n)));
 }
 
 // ---- Drawing ----
@@ -171,13 +197,6 @@ function updateRelative() {
 }
 const weekday = t => new Intl.DateTimeFormat("fi", { weekday: "long", timeZone: "UTC" }).format(t);
 
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text) e.textContent = text;
-  return e;
-}
-
 const longEnough = () => input.value.trim().length >= MIN_CHARS;
 function updateButton() { go.disabled = !shifts.length || !longEnough(); }
 
@@ -198,34 +217,41 @@ function render() {
   updateRelative();
 }
 
-const nameEl = (name, hit) => hit(name) ? el("mark", "", name) : document.createTextNode(name || "–");
-
+// Fills a copy of #game-template
 function card(s, hit) {
-  const box = el("article", "game"), left = el("div"), right = el("div");
-  const rink = /eastside/i.test(s.area) ? " east" : /westside/i.test(s.area) ? " west" : "";
-  const rel = el("div", "rel");
-  rel.dataset.from = s.from;
-  rel.dataset.to = s.to;
-  left.append(el("div", "date", `${weekday(s.from)} ${s.day.d}.${s.day.m}.${s.day.y}`),
-              el("div", "time", `${s.start}–${s.end}`), rel, el("div", "rink" + rink, s.area));
-  right.append(el("div", "teams", s.title));
+  const node = $("#game-template").content.cloneNode(true);
+  const get = selector => node.querySelector(selector);
+
+  get(".date").textContent = `${weekday(s.from)} ${s.day.d}.${s.day.m}.${s.day.y}`;
+  get(".time").textContent = `${s.start}–${s.end}`;
+  get(".rel").dataset.from = s.from;
+  get(".rel").dataset.to = s.to;
+  get(".teams").textContent = s.title;
+  get(".rink").textContent = s.area;
+  get(".rink").classList.toggle("east", /eastside/i.test(s.area));
+  get(".rink").classList.toggle("west", /westside/i.test(s.area));
+
   // Name search: show only that person's own job. Team search: the whole crew.
-  const own = s.people.filter(p => hit(p.name)), dl = el("dl");
-  for (const p of own.length ? own : s.people) {
-    const dd = el("dd");
-    dd.append(nameEl(p.name, hit));
-    dl.append(el("dt", "", p.role), dd);
-  }
-  right.append(dl);
-  box.append(left, right);
-  return box;
+  const own = s.people.filter(p => hit(p.name));
+  get("dl").append(...(own.length ? own : s.people).map(p => roleRow(p, hit)));
+  return node;
+}
+
+// Fills a copy of #role-template
+function roleRow(p, hit) {
+  const node = $("#role-template").content.cloneNode(true);
+  const name = node.querySelector("span");
+  node.querySelector("dt").textContent = p.role;
+  name.textContent = p.name || "–";
+  name.classList.toggle("hit", hit(p.name));
+  return node;
 }
 
 input.addEventListener("input", () => {
   updateButton();
   if (searched && !longEnough()) { searched = ""; render(); }
 });
-$("form").addEventListener("submit", e => {
+$("#form").addEventListener("submit", e => {
   e.preventDefault();
   if (go.disabled) return;
   searched = input.value.trim();
