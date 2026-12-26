@@ -46,11 +46,10 @@
   <form id="form">
     <label for="q">Hae nimellä tai joukkueella</label>
     <div class="row">
-      <input id="q" type="search" list="names" placeholder="Esim. sukunimi" autocomplete="off">
+      <input id="q" type="search" placeholder="Esim. sukunimi" autocomplete="off">
       <button id="go" type="submit" disabled>Hae</button>
     </div>
   </form>
-  <datalist id="names"></datalist>
   <p id="status" role="status"></p>
   <div id="results"></div>
 </main>
@@ -79,6 +78,9 @@
 // ---- Settings ----
 const SHEET_ID = "1LyPCEFnfYPjjsvLXyNjbDPhfPyBCRBhltAb0ee_T3r0";
 const GID = "1210846939"; // the "Tulospalvelu / otteluohjelma" tab
+// Hides search terms in server logs. Not a real secret: anyone can read it here.
+// Changing it breaks existing bookmarks.
+const URL_KEY = "dYJaVchM3gp1Rpf7uDqvvcbpmUR_5B5SMU49iKwsKoM";
 
 const $ = selector => document.querySelector(selector);
 const MIN_CHARS = 2;
@@ -102,7 +104,6 @@ function onSheet(res) {
   if (res.status === "error" || !res.table) return;
   parseGames(res.table.rows.map(r => (r.c || []).map(c => String(c?.f ?? c?.v ?? "").trim())));
   if (!shifts.length) return;
-  fillNames();
   updateButton();
   render();
 }
@@ -154,18 +155,17 @@ function parseGames(rows) {
 const words = s => s.toLocaleLowerCase("fi").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 // Every search word must begin a different word of the text, so "S. Salo" does not find "J. Salo".
-function matches(text, term) {
-  const left = words(text);
-  return term.length > 0 && term.every(t => {
+// The words may also be written together, as in the address: "ssalo" finds "S. Salo".
+function matches(text, search) {
+  const left = words(text), term = words(search);
+  if (!term.length) return false;
+  const together = term.join("");
+  if (left.some((_, i) => left.slice(i).join("").startsWith(together))) return true;
+  return term.sort((a, b) => b.length - a.length).every(t => {
     const i = left.findIndex(w => w.startsWith(t));
     if (i >= 0) left.splice(i, 1);
     return i >= 0;
   });
-}
-
-function fillNames() {
-  const set = new Set(shifts.flatMap(s => s.people.map(p => p.name)).filter(Boolean));
-  $("#names").replaceChildren(...[...set].sort((a, b) => a.localeCompare(b, "fi")).map(n => new Option(n, n)));
 }
 
 // ---- Drawing ----
@@ -207,8 +207,7 @@ function render() {
     statusEl.textContent = `Kirjoita vähintään ${MIN_CHARS} merkkiä.`;
     return;
   }
-  const term = words(searched).sort((a, b) => b.length - a.length);
-  const hit = s => matches(s, term);
+  const hit = s => matches(s, searched);
   const found = shifts.filter(s => s.teams.some(hit) || s.people.some(p => hit(p.name)))
     .sort((a, b) => a.from - b.from);
   statusEl.textContent = !found.length ? `Ei tuloksia haulle "${searched}".`
@@ -247,6 +246,81 @@ function roleRow(p, hit) {
   return node;
 }
 
+// ---- Search term in the address, packed and encrypted: index.html?q=<value> ----
+// Packing: the 29 letters fit in 5 bits each, and one address character holds 6 bits,
+// so 6 letters become 5 characters. Encryption then keeps the length the same.
+const LETTERS = "abcdefghijklmnopqrstuvwxyzåäö"; // stored as 1-29, 0 is padding
+const URL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const MAX_VALUE = 64;
+
+// Regroups numbers from one bit size to another, for example 5-bit to 6-bit
+function regroup(numbers, from, to) {
+  const bits = numbers.map(n => n.toString(2).padStart(from, "0")).join("");
+  return (bits.match(new RegExp(`.{1,${to}}`, "g")) || []).map(b => parseInt(b.padEnd(to, "0"), 2));
+}
+const pack = text => regroup([...text].map(c => LETTERS.indexOf(c) + 1), 5, 6);
+const unpack = digits => regroup(digits, 6, 5).slice(0, Math.floor(digits.length * 6 / 5))
+  .map(n => n ? LETTERS[n - 1] || "?" : " ").join("").trimEnd();
+
+// Feistel cipher with HMAC-SHA-256: each half is scrambled using the other half and the key.
+// Running the rounds backwards decrypts.
+async function scramble(digits, backwards) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(URL_KEY),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const middle = digits.length >> 1;
+  const halves = [digits.slice(0, middle), digits.slice(middle)];
+  const rounds = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+  for (const n of backwards ? rounds.reverse() : rounds) {
+    const side = n % 2;
+    const message = Uint8Array.of(n, digits.length, ...halves[1 - side]);
+    const mask = new Uint8Array(await crypto.subtle.sign("HMAC", key, message));
+    halves[side] = halves[side].map((d, i) => d ^ (mask[i] & 63));
+  }
+  return halves.flat();
+}
+
+// Spaces, dots and hyphens are left out: "S. Salo" is stored as "ssalo".
+// Returns null when the text has other characters (such as digits) or is too long.
+async function encode(text) {
+  const clean = text.normalize("NFC").toLocaleLowerCase("fi").replace(/[\s.-]/g, "");
+  if (/[^a-zåäö]/.test(clean)) return null;
+  const digits = pack(clean);
+  if (digits.length < 2 || digits.length > MAX_VALUE) return null;
+  return (await scramble(digits)).map(d => URL_CHARS[d]).join("");
+}
+async function decode(value) {
+  const digits = [...value].map(c => URL_CHARS.indexOf(c));
+  if (digits.length < 2 || digits.length > MAX_VALUE || digits.includes(-1)) return "";
+  const packed = await scramble(digits, true);
+  const text = unpack(packed);
+  const valid = /^[a-zåäö]+$/.test(text) && pack(text).join() === packed.join();
+  return valid ? text : ""; // "" = not made by this page
+}
+
+async function readFromUrl() {
+  const address = location.href;
+  const value = new URLSearchParams(location.search).get("q");
+  let term = "";
+  try { if (value) term = await decode(value); }
+  catch { /* encryption is not available: no search */ }
+  if (location.href !== address) return; // the user already moved on
+  input.value = term;
+  searched = longEnough() ? term : "";
+}
+
+async function saveToUrl() {
+  const term = searched;
+  let value;
+  try { value = await encode(term); }
+  catch { return; } // encryption needs https; the search itself still works
+  if (term !== searched) return; // a newer search has replaced this one
+  const url = new URL(location.href);
+  if (url.searchParams.get("q") === value) return;
+  if (value) url.searchParams.set("q", value);
+  else url.searchParams.delete("q");
+  history.pushState(null, "", url);
+}
+
 input.addEventListener("input", () => {
   updateButton();
   if (searched && !longEnough()) { searched = ""; render(); }
@@ -256,9 +330,15 @@ $("#form").addEventListener("submit", e => {
   if (go.disabled) return;
   searched = input.value.trim();
   render();
+  saveToUrl();
+});
+window.addEventListener("popstate", async () => { // browser back and forward
+  await readFromUrl();
+  updateButton();
+  render();
 });
 setInterval(updateRelative, 15000);
-load();
+readFromUrl().then(load);
 </script>
 </body>
 </html>
