@@ -13,7 +13,11 @@
   label { display:block; font-weight:600; margin-bottom:6px; }
   input { width:100%; font:inherit; font-size:1.1rem; padding:12px 14px; border:2px solid var(--ink); border-radius:8px; background:#fff; color:inherit; }
   input:focus-visible, button:focus-visible { outline:3px solid var(--mark); outline-offset:2px; }
-  #status { color:var(--muted); margin:10px 0 12px; }
+  .status-row { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:40px; margin:8px 0; }
+  #status { color:var(--muted); margin:0; min-width:0; overflow-wrap:anywhere; }
+  #bookmark { flex:none; padding:6px 12px; font-size:.95rem; border-width:1px; background:#fff; color:var(--ink); }
+  #bookmark-help { background:#fff; border-left:4px solid var(--ink); padding:10px 12px; margin:0 0 8px; }
+  [hidden] { display:none !important; }
   .game > div { min-width:0; overflow-wrap:break-word; }
   .game { display:grid; grid-template-columns:12rem 1fr; gap:4px 16px; background:#fff; border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:8px; }
   .time { font-size:1.25rem; font-weight:700; font-variant-numeric:tabular-nums; }
@@ -50,7 +54,11 @@
       <button id="go" type="submit" disabled>Hae</button>
     </div>
   </form>
-  <p id="status" role="status"></p>
+  <div class="status-row">
+    <p id="status" role="status"></p>
+    <button id="bookmark" type="button" aria-expanded="false" aria-controls="bookmark-help" hidden>☆ Kirjanmerkki</button>
+  </div>
+  <p id="bookmark-help" role="status" hidden></p>
   <div id="results"></div>
 </main>
 
@@ -85,7 +93,9 @@ const URL_KEY = "dYJaVchM3gp1Rpf7uDqvvcbpmUR_5B5SMU49iKwsKoM";
 const $ = selector => document.querySelector(selector);
 const MIN_CHARS = 2;
 const input = $("#q"), go = $("#go"), statusEl = $("#status"), results = $("#results");
+const bookmark = $("#bookmark"), bookmarkHelp = $("#bookmark-help");
 let shifts = [], searched = "";
+let inUrl = false; // true when the address contains the current search
 
 // ---- Loading: Google returns the tab as a script that calls onSheet() ----
 function load() {
@@ -203,6 +213,8 @@ function updateButton() { go.disabled = !shifts.length || !longEnough(); }
 function render() {
   if (!shifts.length) return;
   results.replaceChildren();
+  document.title = searched ? `${searched} – Toimitsijavuorot` : "Toimitsijavuorot"; // becomes the bookmark's name
+  updateBookmark();
   if (!searched) {
     statusEl.textContent = `Kirjoita vähintään ${MIN_CHARS} merkkiä.`;
     return;
@@ -214,7 +226,27 @@ function render() {
     : `${found.length === 1 ? "1 ottelu" : `${found.length} ottelua`} haulle "${searched}"`;
   results.append(...found.map(s => card(s, hit)));
   updateRelative();
+  updateBookmark();
 }
+
+// ---- Bookmark button: browsers do not let a page add a bookmark, so it shows how to do it ----
+function updateBookmark() {
+  bookmark.hidden = !(searched && inUrl && results.children.length);
+  bookmarkHelp.hidden = true;
+  bookmark.setAttribute("aria-expanded", "false");
+}
+function bookmarkText() {
+  const ua = navigator.userAgent, mac = /Macintosh/.test(ua);
+  if (/iPhone|iPad/.test(ua) || (mac && navigator.maxTouchPoints > 1))
+    return "Avaa selaimen jakovalikko ja valitse kirjanmerkin lisääminen.";
+  if (/Android/.test(ua)) return "Avaa selaimen valikko ja valitse tähti tai kirjanmerkin lisääminen.";
+  return `Lisää tämä haku kirjanmerkkeihin painamalla ${mac ? "⌘ + D" : "Ctrl + D"}.`;
+}
+bookmark.addEventListener("click", () => {
+  bookmarkHelp.hidden = !bookmarkHelp.hidden;
+  bookmarkHelp.textContent = bookmarkHelp.hidden ? "" : bookmarkText();
+  bookmark.setAttribute("aria-expanded", String(!bookmarkHelp.hidden));
+});
 
 // Fills a copy of #game-template
 function card(s, hit) {
@@ -306,6 +338,7 @@ async function readFromUrl() {
   if (location.href !== address) return; // the user already moved on
   input.value = term;
   searched = longEnough() ? term : "";
+  inUrl = searched !== "";
 }
 
 async function saveToUrl() {
@@ -315,6 +348,8 @@ async function saveToUrl() {
   catch { return; } // encryption needs https; the search itself still works
   if (term !== searched) return; // a newer search has replaced this one
   const url = new URL(location.href);
+  inUrl = value !== null;
+  updateBookmark();
   if (url.searchParams.get("q") === value) return;
   if (value) url.searchParams.set("q", value);
   else url.searchParams.delete("q");
@@ -329,6 +364,7 @@ $("#form").addEventListener("submit", e => {
   e.preventDefault();
   if (go.disabled) return;
   searched = input.value.trim();
+  inUrl = false; // until saveToUrl() has run
   render();
   saveToUrl();
 });
